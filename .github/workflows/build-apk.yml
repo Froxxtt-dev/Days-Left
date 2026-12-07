@@ -130,7 +130,9 @@ jobs:
           import android.content.Intent;
           import android.widget.RemoteViews;
 
+          import java.text.SimpleDateFormat;
           import java.util.Calendar;
+          import java.util.Locale;
 
           public class DaysLeftWidget extends AppWidgetProvider {
 
@@ -143,7 +145,12 @@ jobs:
 
               static RemoteViews build(Context ctx) {
                   RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_days_left);
-                  v.setTextViewText(R.id.days, String.valueOf(daysLeft()));
+                  int left = daysLeft();
+                  String month = new SimpleDateFormat("MMMM", Locale.getDefault()).format(Calendar.getInstance().getTime());
+                  v.setTextViewText(R.id.days, String.valueOf(left));
+                  v.setTextViewText(R.id.caption,
+                          left == 0 ? "last day of " + month
+                                    : (left == 1 ? "day left in " : "days left in ") + month);
                   PendingIntent open = PendingIntent.getActivity(
                           ctx, 0, new Intent(ctx, MainActivity.class),
                           PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -286,17 +293,20 @@ jobs:
           mkdir -p app/src/main/res/layout
           cat > app/src/main/res/layout/widget_days_left.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:id="@+id/root"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:background="@drawable/widget_bg"
+              android:gravity="center"
+              android:orientation="vertical"
               android:padding="8dp">
 
               <TextView
                   android:id="@+id/days"
                   android:layout_width="match_parent"
-                  android:layout_height="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
                   android:autoSizeMaxTextSize="120sp"
                   android:autoSizeMinTextSize="20sp"
                   android:autoSizeStepGranularity="2sp"
@@ -306,7 +316,20 @@ jobs:
                   android:text="24"
                   android:textColor="#FFFFFF"
                   android:textStyle="bold" />
-          </FrameLayout>
+
+              <TextView
+                  android:id="@+id/caption"
+                  android:layout_width="match_parent"
+                  android:layout_height="18dp"
+                  android:autoSizeMaxTextSize="13sp"
+                  android:autoSizeMinTextSize="8sp"
+                  android:autoSizeStepGranularity="1sp"
+                  android:autoSizeTextType="uniform"
+                  android:gravity="center"
+                  android:maxLines="1"
+                  android:text="days left in December"
+                  android:textColor="#8E8E93" />
+          </LinearLayout>
           EOF
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
