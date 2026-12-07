@@ -1,0 +1,393 @@
+name: Build Days Left APK
+
+# Builds the Android app and publishes the APK on the repo's Releases page.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Create the Android project
+        run: |
+          mkdir -p proj && cd proj
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DaysLeft"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.nonTransitiveRClass=true
+          EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+          }
+
+          android {
+              namespace = "com.daysleft.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.daysleft.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="Days Left">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver
+                      android:name=".DaysLeftWidget"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.DATE_CHANGED" />
+                          <action android:name="android.intent.action.TIME_SET" />
+                          <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/days_left_widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/java/com/daysleft/app
+          cat > app/src/main/java/com/daysleft/app/DaysLeftWidget.java <<'EOF'
+          package com.daysleft.app;
+
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.widget.RemoteViews;
+
+          import java.util.Calendar;
+
+          public class DaysLeftWidget extends AppWidgetProvider {
+
+              static final String ACTION_REFRESH = "com.daysleft.app.REFRESH";
+
+              static int daysLeft() {
+                  Calendar c = Calendar.getInstance();
+                  return c.getActualMaximum(Calendar.DAY_OF_MONTH) - c.get(Calendar.DAY_OF_MONTH);
+              }
+
+              static RemoteViews build(Context ctx) {
+                  RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_days_left);
+                  v.setTextViewText(R.id.days, String.valueOf(daysLeft()));
+                  PendingIntent open = PendingIntent.getActivity(
+                          ctx, 0, new Intent(ctx, MainActivity.class),
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                  v.setOnClickPendingIntent(R.id.root, open);
+                  return v;
+              }
+
+              static void refreshAll(Context ctx) {
+                  AppWidgetManager m = AppWidgetManager.getInstance(ctx);
+                  int[] ids = m.getAppWidgetIds(new ComponentName(ctx, DaysLeftWidget.class));
+                  for (int id : ids) {
+                      m.updateAppWidget(id, build(ctx));
+                  }
+              }
+
+              private static PendingIntent alarmIntent(Context ctx) {
+                  Intent i = new Intent(ctx, DaysLeftWidget.class).setAction(ACTION_REFRESH);
+                  return PendingIntent.getBroadcast(
+                          ctx, 1, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              // Ask Android to wake the widget just after the next midnight
+              static void scheduleMidnight(Context ctx) {
+                  Calendar c = Calendar.getInstance();
+                  c.add(Calendar.DAY_OF_YEAR, 1);
+                  c.set(Calendar.HOUR_OF_DAY, 0);
+                  c.set(Calendar.MINUTE, 0);
+                  c.set(Calendar.SECOND, 5);
+                  c.set(Calendar.MILLISECOND, 0);
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  if (am != null) {
+                      am.set(AlarmManager.RTC, c.getTimeInMillis(), alarmIntent(ctx));
+                  }
+              }
+
+              @Override
+              public void onUpdate(Context ctx, AppWidgetManager m, int[] ids) {
+                  for (int id : ids) {
+                      m.updateAppWidget(id, build(ctx));
+                  }
+                  scheduleMidnight(ctx);
+              }
+
+              @Override
+              public void onEnabled(Context ctx) {
+                  scheduleMidnight(ctx);
+              }
+
+              @Override
+              public void onDisabled(Context ctx) {
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  if (am != null) {
+                      am.cancel(alarmIntent(ctx));
+                  }
+              }
+
+              @Override
+              public void onReceive(Context ctx, Intent intent) {
+                  super.onReceive(ctx, intent);
+                  String a = intent.getAction();
+                  if (ACTION_REFRESH.equals(a)
+                          || Intent.ACTION_DATE_CHANGED.equals(a)
+                          || Intent.ACTION_TIME_CHANGED.equals(a)
+                          || Intent.ACTION_TIMEZONE_CHANGED.equals(a)) {
+                      refreshAll(ctx);
+                      scheduleMidnight(ctx);
+                  }
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/daysleft/app
+          cat > app/src/main/java/com/daysleft/app/MainActivity.java <<'EOF'
+          package com.daysleft.app;
+
+          import android.app.Activity;
+          import android.graphics.Typeface;
+          import android.os.Bundle;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+
+              private TextView num;
+              private TextView label;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setBackgroundColor(0xFF1C1C1E);
+                  int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 24,
+                          getResources().getDisplayMetrics());
+                  root.setPadding(pad, pad, pad, pad);
+
+                  num = new TextView(this);
+                  num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 120);
+                  num.setTextColor(0xFFFFFFFF);
+                  num.setTypeface(Typeface.DEFAULT_BOLD);
+                  num.setGravity(Gravity.CENTER);
+
+                  label = new TextView(this);
+                  label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                  label.setTextColor(0xFF8E8E93);
+                  label.setGravity(Gravity.CENTER);
+
+                  TextView hint = new TextView(this);
+                  hint.setText("To add the widget: long-press your home screen, tap Widgets, then choose Days Left.");
+                  hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                  hint.setTextColor(0xFF6E6E73);
+                  hint.setGravity(Gravity.CENTER);
+                  hint.setPadding(0, pad * 2, 0, 0);
+
+                  root.addView(num);
+                  root.addView(label);
+                  root.addView(hint);
+                  setContentView(root);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  int left = DaysLeftWidget.daysLeft();
+                  num.setText(String.valueOf(left));
+                  String month = new SimpleDateFormat("MMMM", Locale.getDefault()).format(new Date());
+                  label.setText((left == 1 ? "day left in " : "days left in ") + month);
+                  DaysLeftWidget.refreshAll(this);
+                  DaysLeftWidget.scheduleMidnight(this);
+              }
+          }
+          EOF
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/widget_days_left.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="8dp">
+
+              <TextView
+                  android:id="@+id/days"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:autoSizeMaxTextSize="120sp"
+                  android:autoSizeMinTextSize="20sp"
+                  android:autoSizeStepGranularity="2sp"
+                  android:autoSizeTextType="uniform"
+                  android:gravity="center"
+                  android:maxLines="1"
+                  android:text="24"
+                  android:textColor="#FFFFFF"
+                  android:textStyle="bold" />
+          </FrameLayout>
+          EOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <solid android:color="#1C1C1E" />
+              <corners android:radius="24dp" />
+          </shape>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/days_left_widget_info.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/widget_desc"
+              android:initialLayout="@layout/widget_days_left"
+              android:minWidth="110dp"
+              android:minHeight="110dp"
+              android:minResizeWidth="40dp"
+              android:minResizeHeight="40dp"
+              android:resizeMode="horizontal|vertical"
+              android:targetCellWidth="2"
+              android:targetCellHeight="2"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="widget_desc">Days left until the end of the month</string>
+          </resources>
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#1C1C1E</color>
+          </resources>
+          EOF
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#F2F2F7"
+                  android:pathData="M30,34 h48 a4,4 0 0 1 4,4 v38 a4,4 0 0 1 -4,4 h-48 a4,4 0 0 1 -4,-4 v-38 a4,4 0 0 1 4,-4 z" />
+              <path
+                  android:fillColor="#FF453A"
+                  android:pathData="M30,34 h48 a4,4 0 0 1 4,4 v8 h-56 v-8 a4,4 0 0 1 4,-4 z" />
+              <path
+                  android:fillColor="#C7C7CC"
+                  android:pathData="M37,58 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M49,58 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M61,58 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M73,58 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M37,70 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M49,70 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0 M61,70 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0" />
+              <path
+                  android:fillColor="#FF453A"
+                  android:pathData="M73,70 m-2.5,0 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0" />
+          </vector>
+          EOF
+
+      - name: Build debug APK
+        run: |
+          cd proj
+          gradle assembleDebug --no-daemon
+
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" \
+            "proj/app/build/outputs/apk/debug/app-debug.apk#DaysLeft.apk" \
+            --title "Days Left v${{ github.run_number }}" \
+            --notes "Debug build of the Days Left widget app."
